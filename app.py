@@ -22,15 +22,11 @@ st.markdown("""
 .hero p {color: #e0e7ff; margin: 8px 0 16px;}
 .chip {display: inline-block; background: rgba(255,255,255,.16); border-radius: 999px;
        padding: 4px 14px; margin: 0 8px 4px 0; font-size: .85rem;}
-.hasil {border-radius: 16px; padding: 22px 26px; margin: 8px 0; border: 1px solid;}
+.hasil {border-radius: 12px; padding: 16px 20px; border: 1px solid; text-align: center;}
 .hasil.retur {background: rgba(239,68,68,.10); border-color: rgba(239,68,68,.45);}
 .hasil.aman {background: rgba(34,197,94,.10); border-color: rgba(34,197,94,.45);}
 .hasil .judul {font-size: 1.35rem; font-weight: 700;}
-.hasil .skor {font-size: 2.8rem; font-weight: 800; line-height: 1.2; margin-top: 6px;}
-.bar {background: rgba(128,128,128,.25); border-radius: 999px; height: 12px; overflow: hidden;}
-.bar div {height: 100%; border-radius: 999px;}
-.retur .bar div {background: #ef4444;}
-.aman .bar div {background: #22c55e;}
+.hasil .ket {margin-top: 4px; opacity: .8;}
 [data-testid="stMetric"] {border: 1px solid rgba(128,128,128,.28); border-radius: 12px; padding: 12px 16px;}
 [data-testid="stFormSubmitButton"] button {height: 3rem; font-size: 1.05rem; border-radius: 12px;}
 </style>
@@ -123,15 +119,95 @@ with tab_prediksi:
         retur = model.predict(X)[0] == 1
         kelas = 'retur' if retur else 'aman'
         judul = '⚠️ Berpotensi DIRETUR' if retur else '✅ Cenderung TIDAK diretur'
-        st.markdown(f"""
+        # ---------- Indikator ----------
+        # Level mengikuti keputusan model; batas 35% hanya untuk tampilan.
+        level = 'Tinggi' if retur else ('Sedang' if prob >= 0.35 else 'Rendah')
+        saran = ('Pesanan ini perlu diperiksa lebih lanjut.' if retur
+                 else 'Model tidak menandai pesanan ini sebagai retur.')
+        st.write('')
+        bingkai = st.container(border=True)
+        bingkai.markdown(f"""
 <div class="hasil {kelas}">
   <div class="judul">{judul}</div>
-  <div class="skor">{prob:.1%}</div>
-  <div>Skor model</div>
-  <div class="bar"><div style="width:{prob:.1%}"></div></div>
+  <div class="ket">{saran}</div>
 </div>
 """, unsafe_allow_html=True)
-        st.caption('Skor model dilatih dengan oversampling, sehingga bukan peluang retur yang sebenarnya.')
+
+        # Donat berindikator: cincin luar = zona risiko, cincin dalam = skor.
+        warna = {'Rendah': '#22c55e', 'Sedang': '#f59e0b', 'Tinggi': '#ef4444'}[level]
+        skala = alt.Scale(domain=[0, 1])
+        zona = pd.DataFrame({'Zona': ['Rendah', 'Sedang', 'Tinggi'],
+                             'Awal': [0.0, 0.35, 0.5], 'Akhir': [0.35, 0.5, 1.0]})
+        cincin_zona = (alt.Chart(zona).mark_arc(innerRadius=108, outerRadius=122)
+                       .encode(theta=alt.Theta('Awal:Q', scale=skala, stack=None), theta2='Akhir:Q',
+                               color=alt.Color('Zona:N', legend=None,
+                                               scale=alt.Scale(domain=['Rendah', 'Sedang', 'Tinggi'],
+                                                               range=['#22c55e', '#f59e0b', '#ef4444'])),
+                               tooltip=['Zona']))
+
+        def busur(awal, akhir, isi, dalam, luar):
+            return (alt.Chart(pd.DataFrame({'a': [awal], 'b': [akhir]}))
+                    .mark_arc(innerRadius=dalam, outerRadius=luar, color=isi)
+                    .encode(theta=alt.Theta('a:Q', scale=skala, stack=None), theta2='b:Q'))
+
+        def tulisan(teks, dy, ukuran, isi):
+            return (alt.Chart(pd.DataFrame({'t': [teks]}))
+                    .mark_text(dy=dy, fontSize=ukuran, fontWeight='bold', color=isi)
+                    .encode(text='t:N'))
+
+        grafik_donat = alt.layer(
+            cincin_zona,
+            busur(0, 1, '#cbd5e1', 72, 102),                                          # latar
+            busur(0, prob, warna, 72, 102),                                           # skor
+            busur(max(prob - 0.006, 0), min(prob + 0.006, 1), '#64748b', 66, 128),    # penunjuk
+            tulisan(f'{prob:.1%}', -10, 28, warna),
+            tulisan(f'Risiko {level}', 20, 15, warna),
+        ).properties(height=320, padding={'top': 8, 'bottom': 8})
+        bingkai.altair_chart(grafik_donat, width='stretch')
+        bingkai.markdown('<div style="text-align:center;font-size:.9rem">'
+                         '<span style="color:#22c55e">●</span> Rendah &nbsp;&nbsp;'
+                         '<span style="color:#f59e0b">●</span> Sedang &nbsp;&nbsp;'
+                         '<span style="color:#ef4444">●</span> Tinggi</div>', unsafe_allow_html=True)
+        bingkai.caption('Skor model dilatih dengan oversampling, sehingga bukan peluang retur yang sebenarnya.')
+
+        st.write('')
+        with st.expander('📈 Lihat analisis tambahan'):
+            # ---------- Grafik tambahan ----------
+            g_banding, g_simulasi = st.tabs(['Perbandingan skor', 'Simulasi perubahan'])
+
+            angka_fitur = [c for c in meta if meta[c][0] != 'cat'
+                           and c not in ('order_month', 'order_dayofweek', 'has_certification')]
+
+            with g_banding:
+                banding = pd.DataFrame({'Kelas': ['Diretur', 'Tidak diretur'], 'Skor': [prob, 1 - prob]})
+                batang = (alt.Chart(banding)
+                          .encode(x=alt.X('Skor:Q', scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format='%')),
+                                  y=alt.Y('Kelas:N', sort=None, title=None)))
+                isi = batang.mark_bar(cornerRadiusEnd=5).encode(
+                    color=alt.Color('Kelas:N', legend=None,
+                                    scale=alt.Scale(domain=['Diretur', 'Tidak diretur'],
+                                                    range=['#ef4444', '#22c55e'])))
+                st.altair_chart(isi.properties(height=160), width='stretch')
+
+            with g_simulasi:
+                urutan = sorted(angka_fitur, key=lambda c: d['penting'].get(c, 0), reverse=True)[:4]
+                kolom_sim = st.columns(2, gap='large')
+                for i, c in enumerate(urutan):
+                    _, lo, med, hi, bulat = meta[c]
+                    titik = np.linspace(lo, hi, 25)
+                    if bulat:
+                        titik = np.unique(titik.round().astype(int))
+                    coba = pd.DataFrame([nilai] * len(titik))[list(meta)]
+                    coba[c] = titik
+                    hasil = pd.DataFrame({'x': titik, 'Skor': model.predict_proba(coba)[:, 1]})
+                    garis = alt.Chart(hasil).mark_line(color='#6366f1', point=True).encode(
+                        x=alt.X('x:Q', title=LABEL.get(c, c), scale=alt.Scale(zero=False)),
+                        y=alt.Y('Skor:Q', scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format='%')))
+                    posisi = alt.Chart(pd.DataFrame({'x': [nilai[c]]})).mark_rule(
+                        color='#f59e0b', strokeDash=[6, 4], strokeWidth=2).encode(x='x:Q')
+                    kolom_sim[i % 2].altair_chart((garis + posisi).properties(height=220), width='stretch')
+                st.caption('Skor jika satu isian diubah dan isian lain tetap. Garis jingga: isianmu saat ini. '
+                           'Ini perilaku model, bukan hubungan sebab-akibat.')
 
 # ---------- Tab performa ----------
 with tab_model:
